@@ -70,9 +70,9 @@ function isAuthenticated(req) {
 }
 
 function getOcrModels() {
-  const modelsStr = process.env.OCR_MODEL || 'mimo-v2.5';
+  const modelsStr = process.env.OCR_MODEL || 'mimo-v2.6-flash';
   const models = modelsStr.split(',').map(m => m.trim()).filter(Boolean);
-  return models.length > 0 ? models : ['mimo-v2.5'];
+  return models.length > 0 ? models : ['mimo-v2.6-flash'];
 }
 
 function escapeJsonForScript(value) {
@@ -200,11 +200,23 @@ app.post('/tareaqxxi/api/ocr', requireAuth, async (req, res) => {
       return res.status(400).json({ error: 'No se recibió imagen' });
     }
     const models = getOcrModels();
-    const selectedModel = models.includes(model) ? model : models[0];
+    const requestedModel = models.includes(model) ? model : models[0];
+    // El modelo primario puede caer (p. ej. 429 "Endpoint is unavailable" en
+    // gemini-3.5-flash-lite). Se reintenta con el resto de modelos de OCR_MODEL.
+    const orderedModels = [requestedModel, ...models.filter(m => m !== requestedModel)];
 
     const ocrPrompt = prompt === undefined ? getGlobalOcrPrompt() : validateOcrPrompt(prompt);
-    const result = await extractFromScreenshot(process.env.OPENCODE_GO_API_KEY, image, selectedModel, ocrPrompt);
-    res.json(result);
+    let lastError = null;
+    for (const attemptModel of orderedModels) {
+      try {
+        const result = await extractFromScreenshot(process.env.OPENCODE_GO_API_KEY, image, attemptModel, ocrPrompt);
+        return res.json({ ...result, model: attemptModel });
+      } catch (error) {
+        console.error(`OCR error (${attemptModel}):`, error.message);
+        lastError = error;
+      }
+    }
+    throw lastError || new Error('Error en OCR');
   } catch (error) {
     console.error('OCR error:', error);
     res.status(500).json({ error: error.message });
